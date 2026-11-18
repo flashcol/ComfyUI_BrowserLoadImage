@@ -15,18 +15,27 @@ SUPPORTED_IMAGE_FORMATS = {'.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.
 SUPPORTED_VIDEO_FORMATS = {'.mp4', '.avi', '.mov', '.mkv', '.webm', '.flv', '.wmv', '.m4v'}
 
 
-def iter_input_files():
-    """列出 input 根目录及其一级子文件夹下的所有文件（相对路径，正斜杠）。
+def _scan_input(with_mtime):
+    """扫描 input 根目录及一级子文件夹，返回 [(相对路径, 修改时间)]。
 
-    以 '.' 开头的目录（如 .trash）和文件会被跳过。
+    以 '.' 开头的目录（如 .trash）和文件会被跳过。with_mtime 为 False 时不取
+    修改时间（填 0），避免 INPUT_TYPES 路径上的额外开销。
     """
-    files = []
+    items = []
     if not folder_paths:
-        return files
+        return items
 
     input_dir = folder_paths.get_input_directory()
     if not input_dir or not os.path.exists(input_dir):
-        return files
+        return items
+
+    def mtime_of(entry):
+        if not with_mtime:
+            return 0
+        try:
+            return int(entry.stat().st_mtime)
+        except OSError:
+            return 0
 
     # os.scandir 的 DirEntry 自带类型信息，Windows 上无需对每个文件再 stat
     try:
@@ -36,18 +45,28 @@ def iter_input_files():
                 if name.startswith('.'):
                     continue
                 if entry.is_file():
-                    files.append(name)
+                    items.append((name, mtime_of(entry)))
                 elif entry.is_dir():
                     try:
                         with os.scandir(entry.path) as sub_it:
                             for sub in sub_it:
                                 if not sub.name.startswith('.') and sub.is_file():
-                                    files.append(name + "/" + sub.name)
+                                    items.append((name + "/" + sub.name, mtime_of(sub)))
                     except OSError:
                         pass
     except OSError:
         return []
-    return files
+    return items
+
+
+def iter_input_files():
+    """列出 input 根目录及其一级子文件夹下的所有文件（相对路径，正斜杠）。"""
+    return [rel for rel, _ in _scan_input(False)]
+
+
+def input_mtimes():
+    """返回 {相对路径: 修改时间(秒)}，用于按时间排序。"""
+    return dict(_scan_input(True))
 
 
 def list_media_files(supported_formats):

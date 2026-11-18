@@ -285,6 +285,26 @@ class TestTrashTypeCounts(unittest.TestCase):
         self.assertEqual(len(r["entries"]), r["total_count"])
 
 
+class TestInputMtimes(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        mock_folder_paths._input_dir = self.root
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+        mock_folder_paths._input_dir = None
+
+    def test_mtimes_cover_root_and_subfolder_and_match_listing(self):
+        from nodes.utils import input_mtimes, iter_input_files
+        for rel, t in (("a.png", 1000), ("g/b.png", 2000)):
+            p = os.path.join(self.root, *rel.split("/"))
+            touch(p)
+            os.utime(p, (t, t))
+        touch(os.path.join(self.root, ".trash", "x.png"))
+        self.assertEqual(input_mtimes(), {"a.png": 1000, "g/b.png": 2000})
+        self.assertEqual(sorted(iter_input_files()), ["a.png", "g/b.png"])
+
+
 class TestListOutput(unittest.TestCase):
     def setUp(self):
         self.out = tempfile.mkdtemp()

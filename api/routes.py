@@ -10,7 +10,7 @@ from aiohttp import web
 
 from ..nodes import fileops
 from ..nodes.utils import (
-    iter_input_files, SUPPORTED_IMAGE_FORMATS, SUPPORTED_VIDEO_FORMATS,
+    iter_input_files, input_mtimes, SUPPORTED_IMAGE_FORMATS, SUPPORTED_VIDEO_FORMATS,
 )
 
 _FORMATS = {"image": SUPPORTED_IMAGE_FORMATS, "video": SUPPORTED_VIDEO_FORMATS}
@@ -51,7 +51,12 @@ def register_routes(routes):
             f for f in iter_input_files()
             if os.path.splitext(f)[1].lower() in formats
         )
-        return {"files": files, "folders": fileops.list_folders()}
+        mtimes = input_mtimes()
+        return {
+            "files": files,
+            "folders": fileops.list_folders(),
+            "mtimes": {f: mtimes.get(f, 0) for f in files},
+        }
 
     @routes.post("/bli/delete")
     @_guard

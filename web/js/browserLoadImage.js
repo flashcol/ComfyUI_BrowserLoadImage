@@ -443,7 +443,7 @@ const MEDIA_WIDGET_NAME = {
 // ===== 偏好存储 =====
 const STORAGE_KEY = "bli-modal-prefs";
 const PREVIEW_SIZES = [320, 480, 640, 768, 1024];
-const DEFAULT_PREFS = { previewSize: 480, remember: false, lastFolder: "", lastSource: "input", x: -1, y: -1, w: 800, h: 600 };
+const DEFAULT_PREFS = { previewSize: 480, remember: false, lastFolder: "", lastSource: "input", sortMode: "name-asc", x: -1, y: -1, w: 800, h: 600 };
 
 // 相对路径辅助："sub/a.png" -> 文件夹 "sub" / 文件名 "a.png"
 function dirOf(rel) { const i = rel.indexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
@@ -676,6 +676,26 @@ function openMediaModal(_node, mediaWidget, mediaType) {
     trashBtn.onclick = () => setTrashMode(!trashMode);
     toolbar.appendChild(trashBtn);
 
+    // 排序（仅作用于「输入」页的文件；文件夹卡片仍按名称）
+    const sortSelect = document.createElement("select");
+    sortSelect.className = "bli-preview-select";
+    sortSelect.title = "排序方式（按文件修改时间）";
+    [["name-asc", "名称 ↑"], ["name-desc", "名称 ↓"], ["time-desc", "时间 新→旧"], ["time-asc", "时间 旧→新"]].forEach(([v, t]) => {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = t;
+        if (v === prefs.sortMode) o.selected = true;
+        sortSelect.appendChild(o);
+    });
+    sortSelect.onchange = () => {
+        sortMode = sortSelect.value;
+        const p = loadPrefs();
+        p.sortMode = sortMode;
+        savePrefs(p);
+        renderMedia();
+    };
+    toolbar.appendChild(sortSelect);
+
     // 预览尺寸下拉
     const previewSelect = document.createElement("select");
     previewSelect.className = "bli-preview-select";
@@ -752,6 +772,8 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         ? mediaWidget.options.values.slice() : [];
     let folders = Array.from(new Set(files.filter((m) => m.includes("/")).map((m) => dirOf(m)))).sort();
     let currentFolder = "";
+    let mtimes = {};              // 相对路径 -> 修改时间（秒），用于按时间排序
+    let sortMode = prefs.sortMode || "name-asc";
     let manageMode = false;
     const selected = new Set(); // "f:路径"（文件） / "d:名称"（文件夹）
     const cardEls = new Map();
@@ -788,6 +810,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
             const data = await r.json();
             files = data.files;
             folders = data.folders;
+            mtimes = data.mtimes || {};
             // 同步回 widget，避免 combo 残留已删除/已移动的旧路径
             if (mediaWidget.options) mediaWidget.options.values = files;
         } catch (e) {
@@ -1275,6 +1298,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         tFilter.value = "all";
         trashBtn.classList.toggle("active", on);
         manageBtn.style.display = on ? "none" : "";
+        sortSelect.style.display = on ? "none" : "";
         newFolderBtn.style.display = on ? "none" : "";
         modal.classList.toggle("bli-manage", on || manageMode);
         manageBar.style.display = !on && manageMode ? "flex" : "none";
@@ -1497,7 +1521,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         const isOut = src === "output";
         srcInputBtn.classList.toggle("active", !isOut);
         srcOutputBtn.classList.toggle("active", isOut);
-        [newFolderBtn, manageBtn, trashBtn].forEach((b) => { b.style.display = isOut ? "none" : ""; });
+        [newFolderBtn, manageBtn, trashBtn, sortSelect].forEach((b) => { b.style.display = isOut ? "none" : ""; });
         if (outputObserver) { outputObserver.disconnect(); outputObserver = null; }
         const p = loadPrefs();
         p.lastSource = src;
@@ -1616,6 +1640,15 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         updateManageBar();
     }
 
+    // 名称升序保持后端顺序不变；其余模式在前端排序（时间相同再按名称）
+    function sortFiles(list) {
+        if (sortMode === "name-asc") return list;
+        const arr = list.slice();
+        if (sortMode === "name-desc") return arr.reverse();
+        const dir = sortMode === "time-desc" ? -1 : 1;
+        return arr.sort((a, b) => dir * ((mtimes[a] || 0) - (mtimes[b] || 0)) || (a < b ? -1 : a > b ? 1 : 0));
+    }
+
     function renderMedia() {
         const term = searchInput.value.toLowerCase().trim();
         const scrollPos = mediaGrid.scrollTop;
@@ -1634,9 +1667,9 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         updateManageBar();
 
         const searching = !!term;
-        const viewFiles = searching
+        const viewFiles = sortFiles(searching
             ? files.filter((m) => m.toLowerCase().includes(term))
-            : files.filter((m) => dirOf(m) === currentFolder);
+            : files.filter((m) => dirOf(m) === currentFolder));
         const viewFolders = !searching && !currentFolder ? folders : [];
 
         if (!viewFiles.length && !viewFolders.length) {

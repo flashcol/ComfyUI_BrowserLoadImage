@@ -17,6 +17,7 @@ Enhanced Load Image / Video nodes for [ComfyUI](https://github.com/comfyanonymou
 - **Maximize Button** — Click □ to toggle fullscreen
 - **Remember Layout** — Check "记住窗口" to persist your preferred window position and size (also remembers the last folder)
 - **Search & Filter** — Real-time search to quickly find files by name (searches all folders)
+- **Sorting** — Sort the input files by name (↑/↓) or by modification time (newest/oldest first); the choice is remembered
 - **Keyboard Navigation** — Arrow keys, PageUp/Down, Home/End for scrolling; ESC to close
 - **Subfolders (one level)** — Group media into folders under `input/`; navigate with folder cards and a breadcrumb
 - **File Management** — Delete, move, rename and batch-select files and folders right in the modal
