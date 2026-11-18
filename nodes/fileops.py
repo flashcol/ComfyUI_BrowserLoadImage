@@ -501,3 +501,55 @@ def trash_purge_in(folder, files):
     removed = _remove_if_empty(full, index, folder)
     _save_index(trash, index)
     return {"purged": purged, "failed": failed, "folder_removed": removed}
+
+
+# ===== output 目录（生成的图片/视频）：只读列表 =====
+
+def output_root():
+    if not folder_paths or not hasattr(folder_paths, "get_output_directory"):
+        raise FileOpError("output directory unavailable")
+    root = folder_paths.get_output_directory()
+    if not root or not os.path.isdir(root):
+        raise FileOpError("output directory unavailable")
+    return root
+
+
+def list_output(formats, query="", offset=0, limit=100):
+    """递归列出 output 目录里的媒体文件，按修改时间从新到旧，支持关键字过滤和分页。
+
+    不跟随符号链接，跳过以 '.' 开头的文件和目录。只读，不修改任何文件。
+
+    Returns:
+        {"files": [{"path": "sub/x.png", "mtime": int}], "total": int, "offset": int}
+    """
+    root = output_root()
+    q = (query or "").lower()
+    items = []
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for e in it:
+                    if e.name.startswith("."):
+                        continue
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        elif (e.is_file(follow_symlinks=False)
+                              and os.path.splitext(e.name)[1].lower() in formats):
+                            rel = os.path.relpath(e.path, root).replace("\\", "/")
+                            if q and q not in rel.lower():
+                                continue
+                            items.append((e.stat().st_mtime, rel))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    items.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    page = items[offset:offset + limit]
+    return {
+        "files": [{"path": rel, "mtime": int(m)} for m, rel in page],
+        "total": len(items),
+        "offset": offset,
+    }

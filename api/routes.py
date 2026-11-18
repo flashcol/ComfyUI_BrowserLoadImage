@@ -1,6 +1,7 @@
 """
 HTTP 接口：/bli/list /bli/delete /bli/move /bli/mkdir /bli/rename
           /bli/trash/list /bli/trash/restore /bli/trash/purge
+          /bli/output/list（只读，列出生成的图片/视频）
 """
 
 import os
@@ -102,3 +103,18 @@ def register_routes(routes):
         if data.get("folder") is not None:
             return fileops.trash_purge_in(data["folder"], _str_list(data.get("files")))
         return fileops.trash_purge(_str_list(data.get("names")))
+
+    @routes.get("/bli/output/list")
+    @_guard
+    async def bli_output_list(request):
+        formats = _FORMATS.get(request.query.get("type", "image"))
+        if formats is None:
+            raise fileops.FileOpError("invalid type")
+        try:
+            offset = int(request.query.get("offset", "0"))
+            limit = int(request.query.get("limit", "100"))
+        except ValueError:
+            raise fileops.FileOpError("invalid offset/limit")
+        if offset < 0 or not 1 <= limit <= 500:
+            raise fileops.FileOpError("invalid offset/limit")
+        return fileops.list_output(formats, request.query.get("q", ""), offset, limit)

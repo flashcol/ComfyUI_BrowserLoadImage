@@ -369,6 +369,7 @@ const BLI_STYLES = `
 .bli-media-item.checked .bli-card-check { background: #6d86b8; border-color: #fff; }
 .bli-folder-icon { font-size: 64px; }
 .bli-trash-meta { color: #888; font-size: 10px; margin-top: 2px; }
+.bli-load-more { grid-column: 1 / -1; text-align: center; padding: 10px; }
 .bli-rename-input {
     width: 100%;
     box-sizing: border-box;
@@ -442,7 +443,7 @@ const MEDIA_WIDGET_NAME = {
 // ===== 偏好存储 =====
 const STORAGE_KEY = "bli-modal-prefs";
 const PREVIEW_SIZES = [320, 480, 640, 768, 1024];
-const DEFAULT_PREFS = { previewSize: 480, remember: false, lastFolder: "", x: -1, y: -1, w: 800, h: 600 };
+const DEFAULT_PREFS = { previewSize: 480, remember: false, lastFolder: "", lastSource: "input", x: -1, y: -1, w: 800, h: 600 };
 
 // 相对路径辅助："sub/a.png" -> 文件夹 "sub" / 文件名 "a.png"
 function dirOf(rel) { const i = rel.indexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
@@ -450,6 +451,14 @@ function baseOf(rel) { return rel.slice(rel.indexOf("/") + 1); }
 function viewUrl(rel) {
     return "/view?filename=" + encodeURIComponent(baseOf(rel))
         + "&subfolder=" + encodeURIComponent(dirOf(rel)) + "&type=input";
+}
+
+// output 目录里的相对路径可能有多级子目录："a/b/x.png"
+function outDir(rel) { const i = rel.lastIndexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
+function outBase(rel) { return rel.slice(rel.lastIndexOf("/") + 1); }
+function viewUrlOut(rel) {
+    return "/view?filename=" + encodeURIComponent(outBase(rel))
+        + "&subfolder=" + encodeURIComponent(outDir(rel)) + "&type=output";
 }
 
 const VIDEO_EXTS = [".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv", ".m4v"];
@@ -621,17 +630,31 @@ function openMediaModal(_node, mediaWidget, mediaType) {
     clearBtn.onclick = () => {
         searchInput.value = "";
         clearBtn.style.display = "none";
-        renderMedia();
+        searchChanged();
     };
 
     searchInput.oninput = () => {
         clearBtn.style.display = searchInput.value ? "block" : "none";
-        renderMedia();
+        searchChanged();
     };
 
     searchWrapper.appendChild(searchInput);
     searchWrapper.appendChild(clearBtn);
     toolbar.appendChild(searchWrapper);
+
+    // 输入 / 生成 页签
+    const srcInputBtn = document.createElement("button");
+    srcInputBtn.className = "bli-tool-btn active";
+    srcInputBtn.textContent = "输入";
+    srcInputBtn.title = "input 目录（可管理）";
+    srcInputBtn.onclick = () => setSource("input");
+    const srcOutputBtn = document.createElement("button");
+    srcOutputBtn.className = "bli-tool-btn";
+    srcOutputBtn.textContent = "生成";
+    srcOutputBtn.title = "浏览已生成的图片/视频（output 目录，只读，最新在前）";
+    srcOutputBtn.onclick = () => setSource("output");
+    toolbar.appendChild(srcInputBtn);
+    toolbar.appendChild(srcOutputBtn);
 
     // 新建文件夹 / 管理模式开关
     const newFolderBtn = document.createElement("button");
@@ -1000,6 +1023,17 @@ function openMediaModal(_node, mediaWidget, mediaType) {
 
     function renderCrumb() {
         crumbBar.innerHTML = "";
+        if (source === "output") {
+            const t = document.createElement("span");
+            t.className = "bli-crumb-current";
+            t.textContent = "生成的" + (mediaType === "video" ? "视频" : "图片") + "（最新在前）";
+            const n = document.createElement("span");
+            n.className = "bli-crumb-hint";
+            n.textContent = outputTotal ? "  ·  共 " + outputTotal : "";
+            crumbBar.appendChild(t);
+            crumbBar.appendChild(n);
+            return;
+        }
         if (trashMode) {
             const back = document.createElement("span");
             back.className = "bli-crumb-link";
@@ -1406,6 +1440,145 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         });
     }
 
+    // ===== 生成的图片/视频（output 目录，只读） =====
+
+    let source = "input";          // "input" | "output"
+    let outputItems = [];
+    let outputTotal = 0;
+    let outputLoading = false;
+    let outputFailed = false;
+    let outputSeq = 0;
+    let outputTimer = null;
+    let outputObserver = null;
+    const OUTPUT_PAGE = 100;
+
+    async function loadOutput(reset) {
+        if (!reset && outputLoading) return;
+        const seq = ++outputSeq;
+        const q = searchInput.value.trim();
+        if (reset) { outputItems = []; outputTotal = 0; outputFailed = false; }
+        outputLoading = true;
+        renderMedia();
+        try {
+            const r = await api.fetchApi("/bli/output/list?type=" + mediaType
+                + "&q=" + encodeURIComponent(q)
+                + "&offset=" + outputItems.length + "&limit=" + OUTPUT_PAGE);
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+            if (seq !== outputSeq) return;
+            outputItems = outputItems.concat(data.files);
+            outputTotal = data.total;
+        } catch (e) {
+            if (seq === outputSeq) {
+                outputFailed = true;
+                showToast("读取生成目录失败：" + e.message);
+            }
+        } finally {
+            if (seq === outputSeq) {
+                outputLoading = false;
+                if (source === "output") renderMedia();
+            }
+        }
+    }
+
+    function searchChanged() {
+        if (source === "output") {
+            clearTimeout(outputTimer);
+            outputTimer = setTimeout(() => loadOutput(true), 250);
+        } else {
+            renderMedia();
+        }
+    }
+
+    function setSource(src) {
+        if (src === "output" && trashMode) setTrashMode(false);
+        if (src === "output" && manageMode) setManageMode(false);
+        source = src;
+        const isOut = src === "output";
+        srcInputBtn.classList.toggle("active", !isOut);
+        srcOutputBtn.classList.toggle("active", isOut);
+        [newFolderBtn, manageBtn, trashBtn].forEach((b) => { b.style.display = isOut ? "none" : ""; });
+        if (outputObserver) { outputObserver.disconnect(); outputObserver = null; }
+        const p = loadPrefs();
+        p.lastSource = src;
+        savePrefs(p);
+        if (isOut) loadOutput(true); else renderMedia();
+    }
+
+    function renderOutput() {
+        if (outputObserver) { outputObserver.disconnect(); outputObserver = null; }
+        const q = searchInput.value.trim();
+        if (!outputItems.length) {
+            const msg = document.createElement("div");
+            msg.className = "bli-empty-message";
+            msg.textContent = outputLoading ? "加载中…"
+                : q ? "没有找到匹配的媒体"
+                : (mediaType === "video" ? "output 目录里没有视频文件" : "output 目录里没有图片文件");
+            mediaGrid.appendChild(msg);
+            return;
+        }
+        outputItems.forEach((it) => {
+            const value = it.path + " [output]";
+            const url = viewUrlOut(it.path);
+            const item = document.createElement("div");
+            item.className = "bli-media-item" + (value === mediaWidget.value ? " selected" : "");
+
+            const preview = document.createElement("div");
+            preview.className = "bli-media-preview";
+            if (mediaType === "video") {
+                const vid = document.createElement("video");
+                vid.src = url;
+                vid.muted = true;
+                vid.loop = true;
+                vid.preload = "metadata";
+                vid.onmouseover = () => vid.play();
+                vid.onmouseout = () => { vid.pause(); vid.currentTime = 0; };
+                preview.appendChild(vid);
+            } else {
+                const img = document.createElement("img");
+                img.loading = "lazy";
+                img.src = url;
+                preview.appendChild(img);
+            }
+
+            const nameBox = document.createElement("div");
+            nameBox.className = "bli-filename-container";
+            const nameEl = document.createElement("div");
+            nameEl.className = "bli-filename";
+            nameEl.textContent = outBase(it.path);
+            const meta = document.createElement("div");
+            meta.className = "bli-trash-meta";
+            const dir = outDir(it.path);
+            meta.textContent = (dir ? dir + "  ·  " : "") + new Date(it.mtime * 1000).toLocaleString();
+            nameBox.appendChild(nameEl);
+            nameBox.appendChild(meta);
+
+            item.appendChild(preview);
+            item.appendChild(nameBox);
+            item.onclick = () => {
+                setWidgetValue(value);
+                closeModal();
+            };
+            bindTrashHover(item, { orig: it.path, name: it.path }, url);
+            mediaGrid.appendChild(item);
+        });
+
+        if (outputItems.length < outputTotal) {
+            const more = document.createElement("div");
+            more.className = "bli-load-more";
+            const btn = mkBtn("加载更多（" + outputItems.length + " / " + outputTotal + "）",
+                () => { outputFailed = false; loadOutput(false); });
+            more.appendChild(btn);
+            mediaGrid.appendChild(more);
+            if ("IntersectionObserver" in window && !outputLoading && !outputFailed) {
+                outputObserver = new IntersectionObserver((es) => {
+                    if (es.some((e) => e.isIntersecting)) loadOutput(false);
+                }, { root: mediaGrid });
+                outputObserver.observe(more);
+            }
+        }
+    }
+
     // ===== 渲染媒体列表 =====
 
     function makeActions(kind, path, nameEl) {
@@ -1450,6 +1623,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         cardEls.clear();
         hoverPreview.classList.remove("visible");
         renderCrumb();
+        if (source === "output") { renderOutput(); return; }
         if (trashMode) { renderTrash(term); return; }
 
         // 清理已不存在的选中项
@@ -1619,6 +1793,11 @@ function openMediaModal(_node, mediaWidget, mediaType) {
     document.body.appendChild(overlay);
 
     // 初始渲染 + 聚焦搜索框
+    {
+        const cur = mediaWidget.value || "";
+        const startOut = cur ? cur.endsWith(" [output]") : prefs.lastSource === "output";
+        if (startOut) setSource("output");
+    }
     renderMedia();
     refresh();
     setTimeout(() => searchInput.focus(), 50);
@@ -1637,6 +1816,8 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         }
         savePrefs(p);
 
+        if (outputObserver) outputObserver.disconnect();
+        clearTimeout(outputTimer);
         hoverPreview.remove();
         overlay.remove();
         document.removeEventListener("keydown", onKeyDown);

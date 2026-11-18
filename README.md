@@ -21,6 +21,7 @@ Enhanced Load Image / Video nodes for [ComfyUI](https://github.com/comfyanonymou
 - **Subfolders (one level)** — Group media into folders under `input/`; navigate with folder cards and a breadcrumb
 - **File Management** — Delete, move, rename and batch-select files and folders right in the modal
 - **Trash** — Deletions are recoverable: restore to the original location, or purge permanently
+- **Generated Media** — Switch to the **生成** tab to pick images/videos from ComfyUI's `output` folder (newest first, searchable, read-only); the value is stored as `path/x.png [output]`, the same convention as the official Load Image node
 
 ## 📦 Included Nodes
 
@@ -77,11 +78,19 @@ All operations act on the `input/` directory and are available in the browser mo
 - **Inspect folders** — Click 👁 on a folder card to look inside a deleted folder. There you can restore or purge individual files; once a folder entry is emptied it disappears from the trash.
 - **Purge / Empty trash** — Irreversible, with a confirmation dialog. The trash is never cleaned automatically.
 
+### Generated media (output folder)
+
+- The **输入 | 生成** switch in the toolbar toggles between `input/` and `output/`. The **生成** tab lists every image (or video, for video nodes) under `output/`, including nested subfolders, newest first, 100 per page with automatic loading while scrolling.
+- Search matches the relative path on the server. The tab is read-only: no delete, move or rename, and the trash does not apply to it.
+- Selecting an item sets the widget to `relative/path.png [output]`, the same annotated form the official Load Image node uses, so workflows stay compatible.
+- If the node's current value is an `[output]` file, the modal opens on this tab; the last used tab is remembered otherwise.
+
 ### HTTP API
 
 Registered on ComfyUI's server (all paths are validated to stay inside `input/`):
 `GET /bli/list`, `POST /bli/delete`, `/bli/move`, `/bli/mkdir`, `/bli/rename`,
-`GET /bli/trash/list`, `POST /bli/trash/restore`, `/bli/trash/purge`.
+`GET /bli/trash/list`, `POST /bli/trash/restore`, `/bli/trash/purge`,
+`GET /bli/output/list` (read-only listing of `output/`).
 
 ## 📁 Project Structure
 

@@ -285,6 +285,77 @@ class TestTrashTypeCounts(unittest.TestCase):
         self.assertEqual(len(r["entries"]), r["total_count"])
 
 
+class TestListOutput(unittest.TestCase):
+    def setUp(self):
+        self.out = tempfile.mkdtemp()
+        mock_folder_paths.get_output_directory = lambda: self.out
+
+    def tearDown(self):
+        shutil.rmtree(self.out)
+        del mock_folder_paths.get_output_directory
+
+    def mk(self, rel, mtime):
+        p = os.path.join(self.out, *rel.split("/"))
+        touch(p)
+        os.utime(p, (mtime, mtime))
+
+    def test_newest_first_recursive_and_type_filter(self):
+        self.mk("old.png", 1000)
+        self.mk("2026-01-01/new.png", 3000)
+        self.mk("2026-01-01/deep/mid.jpg", 2000)
+        self.mk("clip.mp4", 4000)
+        r = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS)
+        self.assertEqual([f["path"] for f in r["files"]],
+                         ["2026-01-01/new.png", "2026-01-01/deep/mid.jpg", "old.png"])
+        self.assertEqual(r["total"], 3)
+        r = fileops.list_output(fileops.SUPPORTED_VIDEO_FORMATS)
+        self.assertEqual([f["path"] for f in r["files"]], ["clip.mp4"])
+
+    def test_paging(self):
+        for i in range(5):
+            self.mk("f%d.png" % i, 1000 + i)
+        r1 = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS, "", 0, 2)
+        r2 = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS, "", 2, 2)
+        r3 = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS, "", 4, 2)
+        self.assertEqual([f["path"] for f in r1["files"]], ["f4.png", "f3.png"])
+        self.assertEqual([f["path"] for f in r2["files"]], ["f2.png", "f1.png"])
+        self.assertEqual([f["path"] for f in r3["files"]], ["f0.png"])
+        self.assertEqual(r1["total"], 5)
+
+    def test_query_matches_path_case_insensitive(self):
+        self.mk("Cats/a.png", 1000)
+        self.mk("dogs/b.png", 2000)
+        r = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS, "CAT")
+        self.assertEqual([f["path"] for f in r["files"]], ["Cats/a.png"])
+        self.assertEqual(r["total"], 1)
+
+    def test_hidden_skipped(self):
+        self.mk(".hidden/a.png", 1000)
+        self.mk(".b.png", 1000)
+        self.mk("c.png", 1000)
+        r = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS)
+        self.assertEqual([f["path"] for f in r["files"]], ["c.png"])
+
+    def test_symlink_dir_not_followed(self):
+        outside = tempfile.mkdtemp()
+        try:
+            touch(os.path.join(outside, "secret.png"))
+            try:
+                os.symlink(outside, os.path.join(self.out, "link"), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink not permitted")
+            self.mk("ok.png", 1000)
+            r = fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS)
+            self.assertEqual([f["path"] for f in r["files"]], ["ok.png"])
+        finally:
+            shutil.rmtree(outside)
+
+    def test_missing_output_dir_raises(self):
+        mock_folder_paths.get_output_directory = lambda: os.path.join(self.out, "nope")
+        with self.assertRaises(FileOpError):
+            fileops.list_output(fileops.SUPPORTED_IMAGE_FORMATS)
+
+
 class TestTrashFolderEntry(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
