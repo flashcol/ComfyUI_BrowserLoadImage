@@ -1,8 +1,11 @@
 """
-input 目录文件操作：删除（移入 .trash）、移动、新建文件夹、重命名。
+input / output 目录文件操作：删除（移入各自的 .trash）、回收站管理；input 另支持移动、
+新建文件夹、重命名。
 
 约束：
-- 只允许操作 input 目录内的内容，分组仅支持一级子文件夹。
+- area="input"：分组仅支持一级子文件夹，支持全部操作。
+- area="output"（生成的图片/视频）：只支持删除与回收站管理，路径可以有多级子目录，
+  只处理文件。
 - 路径一律使用相对路径（正斜杠）："a.png" 或 "sub/a.png"。
 - 以 '.' 开头的名称视为隐藏（如 .trash），不允许通过接口访问。
 """
@@ -43,6 +46,20 @@ def input_root():
     return os.path.realpath(root)
 
 
+def area_root(area):
+    """返回 area 对应的根目录真实路径。"""
+    if area == "input":
+        return input_root()
+    if area == "output":
+        return os.path.realpath(output_root())
+    raise FileOpError("invalid area")
+
+
+def _require_input(area):
+    if area != "input":
+        raise FileOpError("not supported for this area")
+
+
 def _split_rel(rel):
     if not isinstance(rel, str) or not rel:
         raise FileOpError("invalid path")
@@ -56,29 +73,37 @@ def _split_rel(rel):
     return parts
 
 
-def safe_resolve(rel, kind):
-    """将相对路径解析为 input 目录内的绝对路径。
+def safe_resolve(rel, kind, area="input"):
+    """将相对路径解析为 area 根目录内的绝对路径。
 
     Args:
         rel: 相对路径
-        kind: "file"（最多 sub/name 两级）或 "folder"（仅一级）
+        kind: "file" 或 "folder"。input：文件最多 sub/name 两级、文件夹仅一级；
+              output：只允许文件，目录层级不限（上限 16 层）。
+        area: "input" 或 "output"
 
     Returns:
         (绝对路径, 规范化相对路径)
     """
     parts = _split_rel(rel)
-    if kind == "folder" and len(parts) != 1:
-        raise FileOpError("only one level of folders is supported")
-    if kind == "file" and len(parts) > 2:
-        raise FileOpError("only one level of folders is supported")
-    root = input_root()
+    if area == "output":
+        if kind != "file":
+            raise FileOpError("folders are not supported here")
+        if len(parts) > 16:
+            raise FileOpError("path too deep")
+    else:
+        if kind == "folder" and len(parts) != 1:
+            raise FileOpError("only one level of folders is supported")
+        if kind == "file" and len(parts) > 2:
+            raise FileOpError("only one level of folders is supported")
+    root = area_root(area)
     full = os.path.realpath(os.path.join(root, *parts))
     try:
         inside = os.path.commonpath([root, full]) == root
     except ValueError:
         inside = False
     if not inside or full == root:
-        raise FileOpError("path escapes input directory")
+        raise FileOpError("path escapes " + area + " directory")
     return full, "/".join(parts)
 
 
@@ -123,27 +148,29 @@ def list_folders():
     )
 
 
-def delete_items(paths):
-    """把文件或整个文件夹移入 input/.trash/。
+def delete_items(paths, area="input"):
+    """把文件（input 另含整个文件夹）移入 <area>/.trash/，并在索引里记录原路径。
 
     Returns:
         {"deleted": [...], "failed": [{"path", "reason"}]}
     """
-    root = input_root()
-    trash = os.path.join(root, TRASH_DIR)
+    root = area_root(area)
+    trash = _trash_path(area)
     deleted, failed = [], []
     index = None
     for rel in paths:
         try:
             parts = _split_rel(rel)
-            kind = "folder" if len(parts) == 1 and os.path.isdir(
-                os.path.join(root, parts[0])) else "file"
-            full, norm = safe_resolve(rel, kind)
+            kind = "folder" if (area == "input" and len(parts) == 1 and os.path.isdir(
+                os.path.join(root, parts[0]))) else "file"
+            full, norm = safe_resolve(rel, kind, area)
             if kind == "file":
                 _check_media_ext(full)
             if not os.path.exists(full):
                 deleted.append(norm)  # 已不存在，视为已删除
                 continue
+            if kind == "file" and not os.path.isfile(full):
+                raise FileOpError("not a file")
             os.makedirs(trash, exist_ok=True)
             stamp = time.strftime("%Y%m%d-%H%M%S")
             dest = _unique_path(trash, f"{stamp}_{os.path.basename(full)}")
@@ -229,8 +256,8 @@ def rename_item(path, new_name):
 
 # ===== 回收站 =====
 
-def _trash_path():
-    return os.path.join(input_root(), TRASH_DIR)
+def _trash_path(area="input"):
+    return os.path.join(area_root(area), TRASH_DIR)
 
 
 def _load_index(trash):
@@ -251,12 +278,12 @@ def _save_index(trash, index):
     os.replace(tmp, os.path.join(trash, TRASH_INDEX))
 
 
-def _trash_entry(name):
+def _trash_entry(name, area="input"):
     """把回收站条目名解析为 .trash 内的绝对路径（只允许单层名称）。"""
     if (not isinstance(name, str) or not name or name.startswith(".")
             or "/" in name or "\\" in name or ":" in name):
         raise FileOpError("invalid trash entry")
-    trash = os.path.realpath(_trash_path())
+    trash = os.path.realpath(_trash_path(area))
     full = os.path.realpath(os.path.join(trash, name))
     if os.path.dirname(full) != trash:
         raise FileOpError("invalid trash entry")
@@ -284,13 +311,13 @@ def _tree_stats(path):
     return count, size, images, videos
 
 
-def _trash_list_root(formats):
+def _trash_list_root(formats, area="input"):
     """列出回收站条目。文件按 formats 过滤，文件夹条目始终显示。
 
     Returns:
         {"entries": [...], "total_count": n, "total_size": bytes}
     """
-    trash = _trash_path()
+    trash = _trash_path(area)
     if not os.path.isdir(trash):
         return {"entries": [], "total_count": 0, "total_size": 0}
     index = _load_index(trash)
@@ -324,26 +351,26 @@ def _trash_list_root(formats):
     return {"entries": entries, "total_count": total_count, "total_size": total_size}
 
 
-def trash_restore(names):
+def trash_restore(names, area="input"):
     """还原到原路径：原文件夹不存在则重建，重名时加 ' (n)' 后缀，不覆盖。
 
     Returns:
         {"restored": [{"name", "to"}], "failed": [{"path", "reason"}]}
     """
-    root = input_root()
-    trash = _trash_path()
+    root = area_root(area)
+    trash = _trash_path(area)
     index = _load_index(trash)
     restored, failed = [], []
     for name in names:
         try:
-            full = _trash_entry(name)
+            full = _trash_entry(name, area)
             if not os.path.exists(full):
                 raise FileOpError("not found")
             kind = "folder" if os.path.isdir(full) else "file"
             rec = index.get(name) if isinstance(index.get(name), dict) else {}
             orig = rec.get("orig") or _TRASH_PREFIX.sub("", name)
             try:
-                target, _ = safe_resolve(orig, kind)
+                target, _ = safe_resolve(orig, kind, area)
             except FileOpError:  # 索引被篡改/损坏：回退到根目录
                 target = os.path.join(root, _TRASH_PREFIX.sub("", name))
             dest_dir = os.path.dirname(target)
@@ -359,13 +386,13 @@ def trash_restore(names):
     return {"restored": restored, "failed": failed}
 
 
-def trash_purge(names=None):
+def trash_purge(names=None, area="input"):
     """彻底删除回收站条目；names 为 None 表示清空回收站。不可恢复。
 
     Returns:
         {"purged": [...], "failed": [{"path", "reason"}]}
     """
-    trash = _trash_path()
+    trash = _trash_path(area)
     if not os.path.isdir(trash):
         return {"purged": [], "failed": []}
     if names is None:
@@ -374,7 +401,7 @@ def trash_purge(names=None):
     purged, failed = [], []
     for name in names:
         try:
-            full = _trash_entry(name)
+            full = _trash_entry(name, area)
             if os.path.isdir(full) and not os.path.islink(full):
                 shutil.rmtree(full)
             elif os.path.lexists(full):
@@ -389,7 +416,7 @@ def trash_purge(names=None):
 
 # ----- 回收站内的文件夹条目：查看 / 单文件还原 / 单文件彻底删除 -----
 
-def trash_list(formats, folder=None):
+def trash_list(formats, folder=None, area="input"):
     """folder 为 None 时列出回收站条目；否则列出该文件夹条目内的媒体文件。
 
     Returns:
@@ -397,7 +424,8 @@ def trash_list(formats, folder=None):
         否则：{"entries": [{"name","kind","at","size"}], "folder", "orig"}
     """
     if folder is None:
-        return _trash_list_root(formats)
+        return _trash_list_root(formats, area)
+    _require_input(area)
     full = _trash_folder_entry(folder)
     index = _load_index(_trash_path())
     rec = index.get(folder) if isinstance(index.get(folder), dict) else {}
@@ -450,12 +478,13 @@ def _remove_if_empty(folder_full, index, name):
     return False
 
 
-def trash_restore_in(folder, files):
+def trash_restore_in(folder, files, area="input"):
     """把回收站文件夹条目里的若干文件还原到原文件夹（缺失则重建，重名加后缀）。
 
     Returns:
         {"restored": [{"name","to"}], "failed": [...], "folder_removed": bool}
     """
+    _require_input(area)
     root = input_root()
     trash = _trash_path()
     full = _trash_folder_entry(folder)
@@ -482,12 +511,13 @@ def trash_restore_in(folder, files):
     return {"restored": restored, "failed": failed, "folder_removed": removed}
 
 
-def trash_purge_in(folder, files):
+def trash_purge_in(folder, files, area="input"):
     """彻底删除回收站文件夹条目里的若干文件（不可恢复）。
 
     Returns:
         {"purged": [...], "failed": [...], "folder_removed": bool}
     """
+    _require_input(area)
     trash = _trash_path()
     full = _trash_folder_entry(folder)
     index = _load_index(trash)

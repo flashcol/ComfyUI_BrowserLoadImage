@@ -31,6 +31,12 @@ def register_routes(routes):
             raise fileops.FileOpError("expected a list of strings")
         return value
 
+    def _area(value):
+        value = "input" if value is None else value
+        if value not in ("input", "output"):
+            raise fileops.FileOpError("invalid area")
+        return value
+
     def _guard(handler):
         async def wrapper(request):
             try:
@@ -62,7 +68,7 @@ def register_routes(routes):
     @_guard
     async def bli_delete(request):
         data = await _json(request)
-        return fileops.delete_items(_str_list(data.get("paths")))
+        return fileops.delete_items(_str_list(data.get("paths")), _area(data.get("area")))
 
     @routes.post("/bli/move")
     @_guard
@@ -89,25 +95,28 @@ def register_routes(routes):
     @_guard
     async def bli_trash_list(request):
         # 回收站是整个 input 目录共用的，不按节点类型过滤
-        return fileops.trash_list(fileops.ALL_MEDIA_FORMATS, request.query.get("folder"))
+        return fileops.trash_list(fileops.ALL_MEDIA_FORMATS, request.query.get("folder"),
+                                  _area(request.query.get("area")))
 
     @routes.post("/bli/trash/restore")
     @_guard
     async def bli_trash_restore(request):
         data = await _json(request)
+        area = _area(data.get("area"))
         if data.get("folder") is not None:
-            return fileops.trash_restore_in(data["folder"], _str_list(data.get("files")))
-        return fileops.trash_restore(_str_list(data.get("names")))
+            return fileops.trash_restore_in(data["folder"], _str_list(data.get("files")), area)
+        return fileops.trash_restore(_str_list(data.get("names")), area)
 
     @routes.post("/bli/trash/purge")
     @_guard
     async def bli_trash_purge(request):
         data = await _json(request)
+        area = _area(data.get("area"))
         if data.get("all") is True:
-            return fileops.trash_purge(None)
+            return fileops.trash_purge(None, area)
         if data.get("folder") is not None:
-            return fileops.trash_purge_in(data["folder"], _str_list(data.get("files")))
-        return fileops.trash_purge(_str_list(data.get("names")))
+            return fileops.trash_purge_in(data["folder"], _str_list(data.get("files")), area)
+        return fileops.trash_purge(_str_list(data.get("names")), area)
 
     @routes.get("/bli/output/list")
     @_guard

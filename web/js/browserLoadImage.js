@@ -1046,7 +1046,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
 
     function renderCrumb() {
         crumbBar.innerHTML = "";
-        if (source === "output") {
+        if (source === "output" && !trashMode) {
             const t = document.createElement("span");
             t.className = "bli-crumb-current";
             t.textContent = "生成的" + (mediaType === "video" ? "视频" : "图片") + "（最新在前）";
@@ -1128,10 +1128,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         renderMedia();
     });
     const btnMove = mkBtn("移动到…", () => doMove(parseKeys().files));
-    const btnDel = mkBtn("删除所选", () => {
-        const s = parseKeys();
-        doDelete(s.files, s.dirs);
-    });
+    const btnDel = mkBtn("删除所选", () => deleteSelected());
     btnDel.classList.add("bli-btn-danger");
     const btnClear = mkBtn("取消选择", () => { selected.clear(); renderMedia(); });
     [manageInfo, btnAll, btnMove, btnDel, btnClear].forEach((el) => manageBar.appendChild(el));
@@ -1146,6 +1143,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
     }
 
     function visibleFileKeys() {
+        if (source === "output") return outputItems.map((it) => "f:" + it.path);
         const term = searchInput.value.toLowerCase().trim();
         const list = term
             ? files.filter((m) => m.toLowerCase().includes(term))
@@ -1187,7 +1185,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
 
     async function loadTrash() {
         try {
-            const r = await api.fetchApi("/bli/trash/list");
+            const r = await api.fetchApi("/bli/trash/list?area=" + source);
             if (!r.ok) throw new Error("HTTP " + r.status);
             const data = await r.json();
             trashEntries = data.entries;
@@ -1298,8 +1296,8 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         tFilter.value = "all";
         trashBtn.classList.toggle("active", on);
         manageBtn.style.display = on ? "none" : "";
-        sortSelect.style.display = on ? "none" : "";
-        newFolderBtn.style.display = on ? "none" : "";
+        sortSelect.style.display = on || source === "output" ? "none" : "";
+        newFolderBtn.style.display = on || source === "output" ? "none" : "";
         modal.classList.toggle("bli-manage", on || manageMode);
         manageBar.style.display = !on && manageMode ? "flex" : "none";
         trashBar.style.display = on ? "flex" : "none";
@@ -1315,9 +1313,10 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         if (!names.length) return;
         try {
             const res = await bliPost("/bli/trash/restore",
-                trashFolder ? { folder: trashFolder, files: names } : { names });
+                trashFolder ? { area: source, folder: trashFolder, files: names } : { area: source, names });
             tSelected.clear();
             await refresh();
+            if (source === "output") await loadOutput(true);
             if (res.failed.length) {
                 showToast("部分还原失败：" + res.failed[0].path + "（" + res.failed[0].reason + "）");
             }
@@ -1339,8 +1338,8 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         });
         if (!ok) return;
         try {
-            const res = await bliPost("/bli/trash/purge", all ? { all: true }
-                : trashFolder ? { folder: trashFolder, files: names } : { names });
+            const res = await bliPost("/bli/trash/purge", all ? { area: source, all: true }
+                : trashFolder ? { area: source, folder: trashFolder, files: names } : { area: source, names });
             tSelected.clear();
             await refresh();
             if (res.failed.length) {
@@ -1410,7 +1409,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
             preview.className = "bli-media-preview";
             const url = "/view?filename=" + encodeURIComponent(entry.name)
                 + "&subfolder=" + encodeURIComponent(trashFolder ? ".trash/" + trashFolder : ".trash")
-                + "&type=input";
+                + "&type=" + (source === "output" ? "output" : "input");
             if (entry.kind === "folder") {
                 preview.classList.add("bli-folder-icon");
                 preview.textContent = "\uD83D\uDCC1";
@@ -1515,22 +1514,62 @@ function openMediaModal(_node, mediaWidget, mediaType) {
     }
 
     function setSource(src) {
-        if (src === "output" && trashMode) setTrashMode(false);
-        if (src === "output" && manageMode) setManageMode(false);
+        if (trashMode) setTrashMode(false);
+        if (manageMode) setManageMode(false);
         source = src;
         const isOut = src === "output";
         srcInputBtn.classList.toggle("active", !isOut);
         srcOutputBtn.classList.toggle("active", isOut);
-        [newFolderBtn, manageBtn, trashBtn, sortSelect].forEach((b) => { b.style.display = isOut ? "none" : ""; });
+        [newFolderBtn, sortSelect].forEach((b) => { b.style.display = isOut ? "none" : ""; });
+        btnMove.style.display = isOut ? "none" : "";
         if (outputObserver) { outputObserver.disconnect(); outputObserver = null; }
         const p = loadPrefs();
         p.lastSource = src;
         savePrefs(p);
+        loadTrash(); // 回收站按页签区分，更新按钮上的数量
         if (isOut) loadOutput(true); else renderMedia();
+    }
+
+    async function doDeleteOutput(paths) {
+        if (!paths.length) return;
+        const lines = ["文件 " + paths.length + " 个："];
+        paths.slice(0, 6).forEach((p) => lines.push("  " + p));
+        if (paths.length > 6) lines.push("  ……");
+        lines.push("", "将移入 output/.trash/，可在回收站还原。",
+            "注意：已保存的工作流若引用这些文件（… [output]）将找不到它们；ComfyUI 历史记录里的预览也会失效。");
+        const ok = await showDialog({
+            title: "确认删除生成的文件", message: lines.join("\n"), okText: "删除", danger: true,
+        });
+        if (!ok) return;
+        try {
+            const res = await bliPost("/bli/delete", { area: "output", paths });
+            const gone = new Set(res.deleted);
+            outputItems = outputItems.filter((it) => !gone.has(it.path));
+            outputTotal = Math.max(0, outputTotal - gone.size);
+            res.deleted.forEach((p) => selected.delete("f:" + p));
+            const cur = mediaWidget.value;
+            if (cur && cur.endsWith(" [output]") && gone.has(cur.slice(0, -9))) {
+                setWidgetValue(files[0] || "");
+            }
+            await loadTrash();
+            renderMedia();
+            if (res.failed.length) {
+                showToast("部分删除失败：" + res.failed[0].path + "（" + res.failed[0].reason + "）");
+            }
+        } catch (e) {
+            showToast("删除失败：" + e.message);
+        }
+    }
+
+    function deleteSelected() {
+        const sel = parseKeys();
+        if (source === "output") doDeleteOutput(sel.files);
+        else doDelete(sel.files, sel.dirs);
     }
 
     function renderOutput() {
         if (outputObserver) { outputObserver.disconnect(); outputObserver = null; }
+        updateManageBar();
         const q = searchInput.value.trim();
         if (!outputItems.length) {
             const msg = document.createElement("div");
@@ -1579,7 +1618,19 @@ function openMediaModal(_node, mediaWidget, mediaType) {
 
             item.appendChild(preview);
             item.appendChild(nameBox);
+            const key = "f:" + it.path;
+            addCheck(item, key);
+            const act = document.createElement("div");
+            act.className = "bli-card-actions";
+            const del = document.createElement("button");
+            del.textContent = "\u2715";
+            del.title = "删除（移入 output/.trash，可还原）";
+            del.className = "bli-act-del";
+            del.onclick = (e) => { e.stopPropagation(); doDeleteOutput([it.path]); };
+            act.appendChild(del);
+            item.appendChild(act);
             item.onclick = () => {
+                if (manageMode) { toggleSelect(key, item); return; }
                 setWidgetValue(value);
                 closeModal();
             };
@@ -1656,7 +1707,7 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         cardEls.clear();
         hoverPreview.classList.remove("visible");
         renderCrumb();
-        if (source === "output") { renderOutput(); return; }
+        if (source === "output" && !trashMode) { renderOutput(); return; }
         if (trashMode) { renderTrash(term); return; }
 
         // 清理已不存在的选中项
@@ -1877,11 +1928,10 @@ function openMediaModal(_node, mediaWidget, mediaType) {
         if ((tag === "INPUT" || tag === "SELECT") && e.target !== searchInput) return;
         if (manageMode && e.target !== searchInput && selected.size) {
             if (e.key === "Delete") {
-                const sel = parseKeys();
-                doDelete(sel.files, sel.dirs);
+                deleteSelected();
                 return;
             }
-            if (e.key === "F2" && selected.size === 1) {
+            if (e.key === "F2" && selected.size === 1 && source === "input") {
                 e.preventDefault();
                 const key = Array.from(selected)[0];
                 const card = cardEls.get(key);

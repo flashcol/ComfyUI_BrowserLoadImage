@@ -305,6 +305,105 @@ class TestInputMtimes(unittest.TestCase):
         self.assertEqual(sorted(iter_input_files()), ["a.png", "g/b.png"])
 
 
+class TestOutputArea(unittest.TestCase):
+    """output 目录：只支持删除与回收站管理，多级子目录，独立回收站。"""
+
+    def setUp(self):
+        self.inp = tempfile.mkdtemp()
+        self.out = tempfile.mkdtemp()
+        mock_folder_paths._input_dir = self.inp
+        mock_folder_paths.get_output_directory = lambda: self.out
+
+    def tearDown(self):
+        shutil.rmtree(self.inp)
+        shutil.rmtree(self.out)
+        mock_folder_paths._input_dir = None
+        del mock_folder_paths.get_output_directory
+
+    def o(self, *parts):
+        return os.path.join(self.out, *parts)
+
+    def test_delete_nested_goes_to_output_trash_only(self):
+        touch(self.o("2026-01-01", "x", "a.png"))
+        touch(os.path.join(self.inp, "keep.png"))
+        r = fileops.delete_items(["2026-01-01/x/a.png"], "output")
+        self.assertEqual(r["deleted"], ["2026-01-01/x/a.png"])
+        self.assertFalse(os.path.exists(self.o("2026-01-01", "x", "a.png")))
+        (entry,) = fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"]
+        self.assertEqual(entry["orig"], "2026-01-01/x/a.png")
+        # input 的回收站互不影响
+        self.assertEqual(fileops.trash_list(fileops.ALL_MEDIA_FORMATS)["entries"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.inp, ".trash")))
+        # 回收站内容不会出现在 output 列表里
+        self.assertEqual(fileops.list_output(fileops.ALL_MEDIA_FORMATS)["total"], 0)
+
+    def test_restore_recreates_nested_dirs(self):
+        touch(self.o("d1", "d2", "a.png"))
+        fileops.delete_items(["d1/d2/a.png"], "output")
+        shutil.rmtree(self.o("d1"))
+        (entry,) = fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"]
+        r = fileops.trash_restore([entry["name"]], "output")
+        self.assertEqual(r["restored"][0]["to"], "d1/d2/a.png")
+        self.assertTrue(os.path.exists(self.o("d1", "d2", "a.png")))
+        self.assertEqual(fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"], [])
+
+    def test_restore_conflict_suffix(self):
+        touch(self.o("a.png"))
+        fileops.delete_items(["a.png"], "output")
+        touch(self.o("a.png"))
+        (entry,) = fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"]
+        r = fileops.trash_restore([entry["name"]], "output")
+        self.assertEqual(r["restored"][0]["to"], "a (1).png")
+
+    def test_purge_selected_and_all(self):
+        for n in ("a.png", "b.png"):
+            touch(self.o(n))
+        fileops.delete_items(["a.png", "b.png"], "output")
+        names = [e["name"] for e in fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"]]
+        self.assertEqual(fileops.trash_purge([names[0]], "output")["purged"], [names[0]])
+        fileops.trash_purge(None, "output")
+        self.assertEqual(fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"], [])
+
+    def test_rejects_bad_paths_and_non_files(self):
+        touch(self.o("a.txt"))
+        os.makedirs(self.o("dir.png"))
+        touch(os.path.join(self.inp, "secret.png"))
+        bad = ["../secret.png", "../../x.png", "/abs.png", "C:/x.png", ".trash/a.png",
+               "a//b.png", "a.txt", "dir.png", ""]
+        r = fileops.delete_items(bad, "output")
+        self.assertEqual(r["deleted"], [])
+        self.assertEqual(len(r["failed"]), len(bad))
+        self.assertTrue(os.path.exists(self.o("a.txt")))
+        self.assertTrue(os.path.isdir(self.o("dir.png")))
+        self.assertTrue(os.path.exists(os.path.join(self.inp, "secret.png")))
+
+    def test_folder_entry_ops_not_supported_for_output(self):
+        with self.assertRaises(FileOpError):
+            fileops.trash_list(fileops.ALL_MEDIA_FORMATS, "x", "output")
+        with self.assertRaises(FileOpError):
+            fileops.trash_restore_in("x", ["a.png"], "output")
+        with self.assertRaises(FileOpError):
+            fileops.trash_purge_in("x", ["a.png"], "output")
+
+    def test_invalid_area(self):
+        with self.assertRaises(FileOpError):
+            fileops.area_root("temp")
+        with self.assertRaises(FileOpError):
+            fileops.safe_resolve("a.png", "folder", "output")
+
+    def test_tampered_output_index_cannot_escape(self):
+        import json
+        touch(self.o("a.png"))
+        fileops.delete_items(["a.png"], "output")
+        (entry,) = fileops.trash_list(fileops.ALL_MEDIA_FORMATS, None, "output")["entries"]
+        with open(self.o(".trash", ".index.json"), "w") as f:
+            json.dump({entry["name"]: {"orig": "../../evil.png", "kind": "file", "at": 1}}, f)
+        r = fileops.trash_restore([entry["name"]], "output")
+        self.assertEqual(len(r["restored"]), 1)
+        self.assertTrue(os.path.exists(self.o("a.png")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "..", "..", "evil.png")))
+
+
 class TestListOutput(unittest.TestCase):
     def setUp(self):
         self.out = tempfile.mkdtemp()

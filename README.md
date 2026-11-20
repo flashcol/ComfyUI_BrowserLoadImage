@@ -22,7 +22,7 @@ Enhanced Load Image / Video nodes for [ComfyUI](https://github.com/comfyanonymou
 - **Subfolders (one level)** — Group media into folders under `input/`; navigate with folder cards and a breadcrumb
 - **File Management** — Delete, move, rename and batch-select files and folders right in the modal
 - **Trash** — Deletions are recoverable: restore to the original location, or purge permanently
-- **Generated Media** — Switch to the **生成** tab to pick images/videos from ComfyUI's `output` folder (newest first, searchable, read-only); the value is stored as `path/x.png [output]`, the same convention as the official Load Image node
+- **Generated Media** — Switch to the **生成** tab to pick images/videos from ComfyUI's `output` folder (newest first, searchable); delete them into a recoverable trash. The value is stored as `path/x.png [output]`, the same convention as the official Load Image node
 
 ## 📦 Included Nodes
 
@@ -82,7 +82,9 @@ All operations act on the `input/` directory and are available in the browser mo
 ### Generated media (output folder)
 
 - The **输入 | 生成** switch in the toolbar toggles between `input/` and `output/`. The **生成** tab lists every image (or video, for video nodes) under `output/`, including nested subfolders, newest first, 100 per page with automatic loading while scrolling.
-- Search matches the relative path on the server. The tab is read-only: no delete, move or rename, and the trash does not apply to it.
+- Search matches the relative path on the server. Move, rename and new-folder are intentionally not offered here, because generated paths are referenced by history and saved workflows.
+- **Delete** — Click ✕ on a card, or turn on **管理**, multi-select and press `Delete`. Files are moved to `output/.trash/` (hidden from ComfyUI's own asset scanner), never deleted permanently. Saved workflows that reference a deleted `[output]` file will not find it until you restore it, and ComfyUI's history previews for it stop working. The official Load Image node's list of generated images is cached by the frontend: after deleting or restoring generated files, press `R` (refresh node definitions) to update it.
+- **Trash** — The **回收站** button on this tab opens the *output* trash (the 输入 tab has its own, separate trash). Restore puts files back to their original path (missing subfolders are recreated); purge and empty are irreversible. Nothing is cleaned automatically, and generated images are large, so check the size shown on the button's tooltip now and then.
 - Selecting an item sets the widget to `relative/path.png [output]`, the same annotated form the official Load Image node uses, so workflows stay compatible.
 - If the node's current value is an `[output]` file, the modal opens on this tab; the last used tab is remembered otherwise.
 
